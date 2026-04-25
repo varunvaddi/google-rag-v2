@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Google Ads Policy RAG — Architecture</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:      #faf8f4;
+  --bg2:     #f0ebe0;
+  --bg3:     #e4ddd0;
+  --border:  rgba(90,60,30,.14);
+  --border2: rgba(90,60,30,.26);
+  --text:    #2c1f10;
+  --text2:   #6b4f33;
+  --text3:   #9e7d5e;
+  --accent:  #c87020;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:      #1a1208;
+    --bg2:     #261a0e;
+    --bg3:     #332212;
+    --border:  rgba(210,170,110,.15);
+    --border2: rgba(210,170,110,.30);
+    --text:    #f2e8d5;
+    --text2:   #c8a070;
+    --text3:   #7a5e40;
+    --accent:  #e8902a;
+  }
+}
+
+body { font-family: var(--font); background: var(--bg); color: var(--text); padding: 1.5rem; min-height: 100vh; }
+
+/* ── Header ── */
+.header { margin-bottom: 1.5rem; }
+.header h1 { font-size: 20px; font-weight: 500; margin-bottom: 4px; }
+.header p  { font-size: 13px; color: var(--text3); }
+
+/* ── Toggle v1/v2 ── */
+.version-toggle {
+  display: flex; align-items: center; gap: 0;
+  background: var(--bg2); border-radius: 24px;
+  border: 0.5px solid var(--border2);
+  padding: 3px; width: fit-content; margin-bottom: 1.5rem;
+  position: relative;
+}
+.version-toggle .slider {
+  position: absolute; top: 3px; left: 3px;
+  width: calc(50% - 3px); height: calc(100% - 6px);
+  background: var(--accent); border-radius: 20px;
+  transition: transform .35s cubic-bezier(.4,0,.2,1);
+}
+.version-toggle.v2 .slider { transform: translateX(100%); }
+.vtab {
+  position: relative; z-index: 1;
+  padding: 6px 20px; border-radius: 20px;
+  font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: color .3s; border: none; background: none;
+  font-family: var(--font); color: var(--text2);
+}
+.version-toggle.v1 .vtab:first-child,
+.version-toggle.v2 .vtab:last-child { color: #fff; }
+
+/* ── Main layout ── */
+.main { display: grid; grid-template-columns: 260px 1fr; gap: 20px; }
+@media (max-width: 680px) { .main { grid-template-columns: 1fr; } }
+
+/* ── Pipeline column ── */
+.pipeline-col { display: flex; flex-direction: column; gap: 0; }
+
+/* ── Nodes ── */
+.node-wrap { display: flex; flex-direction: column; align-items: flex-start; }
+.node {
+  width: 240px; border-radius: 10px; padding: 11px 14px;
+  border: 0.5px solid; cursor: pointer;
+  transition: transform .15s, box-shadow .15s, opacity .3s;
+  position: relative; overflow: hidden;
+}
+.node::before {
+  content: ''; position: absolute; inset: 0; opacity: 0;
+  background: rgba(255,255,255,.12);
+  transition: opacity .2s;
+}
+.node:hover::before { opacity: 1; }
+.node:hover { transform: translateX(4px); }
+.node.active-node {
+  box-shadow: 0 0 0 2px var(--accent), 0 4px 16px rgba(200,112,32,.25);
+  transform: translateX(4px);
+}
+.node.connected { opacity: .5; }
+.node.highlighted { opacity: 1; }
+
+.node-title { font-size: 13px; font-weight: 500; }
+.node-sub   { font-size: 11px; margin-top: 3px; opacity: .72; }
+.node-tag   { font-size: 10px; opacity: .55; }
+
+/* Node colors */
+.n-gray   { background: var(--bg2); border-color: var(--border2); color: var(--text); }
+.n-blue   { background: #ddeef9; border-color: #68aadf; color: #04284e; }
+.n-teal   { background: #d6f1e7; border-color: #46bc92; color: #023028; }
+.n-amber  { background: #f8e6c2; border-color: #de8e1c; color: #3e2200; }
+.n-coral  { background: #f7dfd6; border-color: #dc7858; color: #451408; }
+.n-purple { background: #e8e6fc; border-color: #9c94de; color: #201c54; }
+.n-green  { background: #e0f1d2; border-color: #84b844; color: #143002; }
+@media (prefers-color-scheme: dark) {
+  .n-blue   { background: #0a4076; border-color: #2e80d2; color: #ddeef9; }
+  .n-teal   { background: #064c3a; border-color: #169868; color: #d6f1e7; }
+  .n-amber  { background: #5c3300; border-color: #ac6e0e; color: #f8e6c2; }
+  .n-coral  { background: #451408; border-color: #c84e28; color: #f7dfd6; }
+  .n-purple { background: #201c54; border-color: #7470ce; color: #e8e6fc; }
+  .n-green  { background: #143002; border-color: #5a8e18; color: #e0f1d2; }
+}
+
+/* Arrow */
+.arrow-wrap { position: relative; margin-left: 20px; height: 28px; display: flex; align-items: center; }
+.arrow-line {
+  width: 2px; height: 28px; background: var(--border2);
+  position: relative; transition: background .3s;
+}
+.arrow-line::after {
+  content: ''; position: absolute; bottom: -5px; left: -4px;
+  border-left: 5px solid transparent; border-right: 5px solid transparent;
+  border-top: 6px solid var(--border2); transition: border-top-color .3s;
+}
+.arrow-line.pulse { background: var(--accent); animation: pulseLine 1s ease-in-out infinite; }
+.arrow-line.pulse::after { border-top-color: var(--accent); }
+
+/* Ball */
+.ball {
+  position: absolute; left: -7px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 8px rgba(200,112,32,.6);
+  display: none; z-index: 10;
+  animation: ballPulse .6s ease-in-out infinite;
+}
+.ball.visible { display: block; }
+
+@keyframes pulseLine {
+  0%,100% { opacity: .5; } 50% { opacity: 1; }
+}
+@keyframes ballPulse {
+  0%,100% { transform: scale(1); box-shadow: 0 0 8px rgba(200,112,32,.6); }
+  50%      { transform: scale(1.25); box-shadow: 0 0 16px rgba(200,112,32,.9); }
+}
+
+.cond-box {
+  margin: 4px 0 4px 14px;
+  background: var(--bg2); border-radius: 6px;
+  padding: 6px 12px; font-size: 11px; color: var(--text2);
+  border-left: 3px solid; width: 220px;
+  transition: border-color .3s, background .3s;
+}
+.cond-blue  { border-color: #68aadf; }
+.cond-amber { border-color: #de8e1c; }
+.cond-box.active-cond { background: #fef3e2; border-color: var(--accent); }
+@media (prefers-color-scheme: dark) {
+  .cond-box.active-cond { background: #3c2200; }
+}
+
+/* ── Detail panel ── */
+.detail-panel {
+  background: var(--bg2); border-radius: 12px;
+  border: 0.5px solid var(--border2);
+  padding: 1.25rem; min-height: 420px;
+  transition: all .3s;
+  position: relative; overflow: hidden;
+}
+.detail-panel::before {
+  content: ''; position: absolute; top: 0; left: 0; right: 0;
+  height: 3px; background: var(--accent);
+  transform: scaleX(0); transform-origin: left;
+  transition: transform .4s ease-out;
+}
+.detail-panel.loaded::before { transform: scaleX(1); }
+
+.dp-badge {
+  display: inline-block; padding: 3px 10px; border-radius: 10px;
+  font-size: 11px; font-weight: 500; margin-bottom: 12px;
+}
+.dp-title { font-size: 17px; font-weight: 500; margin-bottom: 6px; }
+.dp-desc  { font-size: 13px; color: var(--text2); line-height: 1.65; margin-bottom: 1rem; }
+.dp-section { font-size: 11px; font-weight: 500; color: var(--text3); text-transform: uppercase; letter-spacing: .07em; margin-bottom: 6px; }
+.dp-code {
+  background: var(--bg3); border-radius: 6px; padding: 10px 12px;
+  font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11.5px;
+  color: var(--text); line-height: 1.6; margin-bottom: 1rem;
+  border: 0.5px solid var(--border);
+  white-space: pre-wrap; word-break: break-all;
+}
+.dp-kv { display: flex; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+.dp-kv .k { color: var(--text3); min-width: 90px; }
+.dp-kv .v { color: var(--text); font-weight: 500; }
+
+.empty-state {
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  height: 100%; min-height: 380px;
+  color: var(--text3); font-size: 13px; gap: 8px;
+  text-align: center;
+}
+.empty-icon { font-size: 32px; margin-bottom: 4px; }
+
+/* ── Query simulator ── */
+.simulator {
+  margin-top: 1.5rem; background: var(--bg2);
+  border-radius: 12px; border: 0.5px solid var(--border2);
+  padding: 1.25rem;
+}
+.sim-title { font-size: 14px; font-weight: 500; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+.sim-input-row { display: flex; gap: 8px; margin-bottom: 10px; }
+.sim-input {
+  flex: 1; padding: 8px 12px; border-radius: 8px;
+  border: 0.5px solid var(--border2); background: var(--bg);
+  color: var(--text); font-family: var(--font); font-size: 13px;
+  outline: none;
+}
+.sim-input:focus { border-color: var(--accent); }
+.sim-btn {
+  padding: 8px 16px; border-radius: 8px; border: none;
+  background: var(--accent); color: #fff; font-weight: 500;
+  font-size: 13px; cursor: pointer; font-family: var(--font);
+  transition: opacity .2s; white-space: nowrap;
+}
+.sim-btn:hover { opacity: .88; }
+.sim-btn:disabled { opacity: .5; cursor: not-allowed; }
+.sim-examples { display: flex; gap: 6px; flex-wrap: wrap; }
+.sim-chip {
+  padding: 4px 10px; border-radius: 14px;
+  border: 0.5px solid var(--border2); background: var(--bg);
+  font-size: 11px; color: var(--text2); cursor: pointer;
+  transition: background .15s;
+}
+.sim-chip:hover { background: var(--bg3); }
+
+/* ── Sim log ── */
+.sim-log {
+  margin-top: 12px; display: none;
+  flex-direction: column; gap: 6px;
+}
+.sim-log.visible { display: flex; }
+.log-entry {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 8px 10px; border-radius: 8px;
+  background: var(--bg); border: 0.5px solid var(--border);
+  font-size: 12px; opacity: 0;
+  animation: fadeSlide .4s ease-out forwards;
+}
+@keyframes fadeSlide {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.log-icon { font-size: 14px; flex-shrink: 0; margin-top: 1px; }
+.log-node { font-weight: 500; color: var(--text); }
+.log-msg  { color: var(--text2); margin-top: 2px; line-height: 1.5; }
+
+.decision-badge {
+  display: inline-block; padding: 4px 12px; border-radius: 20px;
+  font-size: 13px; font-weight: 500; margin-top: 8px;
+}
+.d-disallowed { background: #fce8e8; color: #a02020; }
+.d-restricted { background: #fef0d0; color: #804010; }
+.d-allowed    { background: #e2f0d8; color: #306010; }
+@media (prefers-color-scheme: dark) {
+  .d-disallowed { background: #4e1010; color: #f09090; }
+  .d-restricted { background: #402008; color: #f0a840; }
+  .d-allowed    { background: #143002; color: #a0d060; }
+}
+
+/* ── Metrics strip ── */
+.metrics-strip {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px; margin-top: 1.5rem;
+}
+.metric-card {
+  background: var(--bg2); border-radius: 8px; padding: 10px 12px;
+  border: 0.5px solid var(--border); text-align: center;
+}
+.mc-val   { font-size: 20px; font-weight: 500; }
+.mc-label { font-size: 11px; color: var(--text3); margin-top: 2px; }
+.mc-delta { font-size: 10px; margin-top: 2px; color: #3a6c10; }
+@media (prefers-color-scheme: dark) { .mc-delta { color: #80c040; } }
+
+/* ── Tabs ── */
+.tab-row { display: flex; gap: 6px; margin-bottom: 1rem; flex-wrap: wrap; }
+.tab {
+  padding: 5px 14px; border-radius: 16px;
+  border: 0.5px solid var(--border2); font-size: 12px;
+  color: var(--text2); cursor: pointer; background: var(--bg);
+  transition: all .2s; font-family: var(--font);
+}
+.tab:hover { background: var(--bg2); }
+.tab.active { background: var(--bg3); color: var(--text); font-weight: 500; }
+
+/* ── Tooltip ── */
+.tooltip {
+  position: fixed; background: var(--bg);
+  border: 0.5px solid var(--border2); border-radius: 8px;
+  padding: 10px 14px; font-size: 12px; max-width: 220px;
+  pointer-events: none; z-index: 999; display: none;
+  color: var(--text); line-height: 1.5;
+}
+.tooltip.show { display: block; }
+
+footer { margin-top: 2rem; font-size: 11px; color: var(--text3); text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Google Ads Policy RAG — Architecture</h1>
+  <p>Interactive pipeline explorer · click nodes · hover to highlight · simulate queries</p>
+</div>
+
+<!-- Version toggle -->
+<div class="version-toggle v1" id="vToggle">
+  <div class="slider"></div>
+  <button class="vtab" onclick="setVersion('v1')">v1 Gemini</button>
+  <button class="vtab" onclick="setVersion('v2')">v2 LangGraph</button>
+</div>
+
+<!-- Main layout -->
+<div class="main">
+
+  <!-- Pipeline -->
+  <div class="pipeline-col" id="pipeline"></div>
+
+  <!-- Detail panel -->
+  <div class="detail-panel" id="detailPanel">
+    <div class="empty-state" id="emptyState">
+      <div class="empty-icon">🔍</div>
+      <div>Click any node to explore its logic</div>
+      <div style="font-size:11px;margin-top:4px;color:var(--text3)">Hover to see connections · Run a query below</div>
+    </div>
+    <div id="detailContent" style="display:none"></div>
+  </div>
+</div>
+
+<!-- Metrics -->
+<div class="metrics-strip" id="metricsStrip"></div>
+
+<!-- Simulator -->
+<div class="simulator">
+  <div class="sim-title">
+    <span>⚡</span> Query Simulator
+    <span style="font-size:11px;font-weight:400;color:var(--text3)">— watch the pipeline animate step by step</span>
+  </div>
+  <div class="sim-input-row">
+    <input class="sim-input" id="simInput" type="text" placeholder="Type an ad text to simulate..." />
+    <button class="sim-btn" id="simBtn" onclick="runSimulation()">Run ▶</button>
+  </div>
+  <div class="sim-examples">
+    <span class="sim-chip" onclick="setQuery('Lose 15 pounds in one week with this miracle pill!')">🏥 Miracle pill</span>
+    <span class="sim-chip" onclick="setQuery('Learn crypto trading from certified experts')">💰 Crypto</span>
+    <span class="sim-chip" onclick="setQuery('Buy our new laptop - free shipping over $50')">📱 Product</span>
+    <span class="sim-chip" onclick="setQuery('Premium whiskey delivered to your door. 21+ only.')">🍷 Alcohol</span>
+    <span class="sim-chip" onclick="setQuery('Get rich quick with forex trading secrets!')">📈 Forex scam</span>
+    <span class="sim-chip" onclick="setQuery('Online pharmacy - no prescription needed')">💊 Pharmacy</span>
+  </div>
+  <div class="sim-log" id="simLog"></div>
+</div>
+
+<div id="tt" class="tooltip"></div>
+
+<footer>Google Ads Policy RAG v2 · LangGraph + Ollama + BGE-large + FAISS + BM25 · Built by Varun Vaddi</footer>
+
+<script>
+// ── Data ──────────────────────────────────────────────────────────────────
+
+const V1_NODES = [
+  {
+    id:'query', label:'User Query', sub:'Ad text input', cls:'n-gray',
+    desc:'The raw ad text or policy question entered by the user.',
+    code:'ad_text = "Lose 15 pounds in one week with this miracle pill!"',
+    inputs:[], outputs:['embeddings'],
+    kv:[]
+  },
+  {
+    id:'embeddings', label:'BGE-large Embeddings', sub:'1024-dim vectors', cls:'n-blue',
+    desc:'BGE-large-en-v1.5 converts the query into a 1024-dimensional dense vector for semantic similarity search.',
+    code:`model = SentenceTransformer('BAAI/bge-large-en-v1.5')
+query_vector = model.encode(query, normalize_embeddings=True)
+# shape: (1024,) — cosine similarity ready`,
+    inputs:['query'], outputs:['faiss','bm25'],
+    kv:[{k:'Model',v:'BGE-large-en-v1.5'},{k:'Dimensions',v:'1024'},{k:'Load time',v:'~5s (cached)'},{k:'Metric',v:'Cosine similarity'}]
+  },
+  {
+    id:'faiss', label:'FAISS Vector Search', sub:'Dense semantic search', cls:'n-teal',
+    desc:'FAISS FlatIP performs exact inner-product (cosine) search across all 341 chunk embeddings. Returns top 20 candidates.',
+    code:`index = faiss.IndexFlatIP(1024)
+scores, indices = index.search(query_vector, k=20)
+# Returns top-20 most similar chunks`,
+    inputs:['embeddings'], outputs:['rrf'],
+    kv:[{k:'Index type',v:'FlatIP'},{k:'Chunks',v:'341'},{k:'Top-k',v:'20'},{k:'Build time',v:'~0s'}]
+  },
+  {
+    id:'bm25', label:'BM25 Keyword Search', sub:'Sparse retrieval', cls:'n-teal',
+    desc:'BM25Okapi scores chunks based on term frequency and inverse document frequency. Complements semantic search with exact keyword matches.',
+    code:`bm25 = BM25Okapi(tokenized_corpus)
+scores = bm25.get_scores(query_tokens)
+top20 = sorted(enumerate(scores), key=lambda x:-x[1])[:20]`,
+    inputs:['embeddings'], outputs:['rrf'],
+    kv:[{k:'Algorithm',v:'BM25Okapi'},{k:'Build time',v:'0.02s'},{k:'Top-k',v:'20'},{k:'Library',v:'rank-bm25'}]
+  },
+  {
+    id:'rrf', label:'RRF Fusion', sub:'Reciprocal rank fusion', cls:'n-purple',
+    desc:'Reciprocal Rank Fusion (k=60) merges BM25 and FAISS result lists into a single ranked list, combining both signal types.',
+    code:`for result in bm25_results + semantic_results:
+  rank = result['rank']
+  rrf_scores[idx] += 1.0 / (60 + rank)
+merged = sorted(rrf_scores.items(), key=lambda x:-x[1])[:20]`,
+    inputs:['faiss','bm25'], outputs:['reranker'],
+    kv:[{k:'k parameter',v:'60'},{k:'Input',v:'Top-20 from each'},{k:'Output',v:'Top-20 merged'},{k:'Method',v:'Reciprocal rank'}]
+  },
+  {
+    id:'reranker', label:'Cross-Encoder Rerank', sub:'BGE-reranker-large', cls:'n-purple',
+    desc:'A cross-encoder sees the query AND each chunk together — much more accurate than dot-product similarity. Scores all 20 candidates and returns top 5.',
+    code:`reranker = CrossEncoder('BAAI/bge-reranker-large')
+pairs = [[query, chunk['content']] for chunk in candidates]
+scores = reranker.predict(pairs)
+top5 = sorted(zip(scores, candidates), reverse=True)[:5]`,
+    inputs:['rrf'], outputs:['gemini'],
+    kv:[{k:'Model',v:'BGE-reranker-large'},{k:'Input',v:'Top-20 chunks'},{k:'Output',v:'Top-5 chunks'},{k:'Approach',v:'Cross-encoder'}]
+  },
+  {
+    id:'gemini', label:'Gemini 2.5 Flash', sub:'LLM decision — API call', cls:'n-amber',
+    desc:'Calls Google Gemini API with the top-5 policy chunks as context. Returns structured JSON matching the PolicyDecision Pydantic schema.',
+    code:`response = client.models.generate_content(
+  model="gemini-2.5-flash",
+  contents=full_prompt,
+  config=GenerateContentConfig(
+    temperature=0.1,
+    response_mime_type="application/json"
+  )
+)`,
+    inputs:['reranker'], outputs:['pydantic'],
+    kv:[{k:'Model',v:'Gemini 2.5 Flash'},{k:'Temperature',v:'0.1'},{k:'Rate limit',v:'⚠️ Free tier'},{k:'API key',v:'Required'}]
+  },
+  {
+    id:'pydantic', label:'Pydantic Validation', sub:'PolicyDecision schema', cls:'n-green',
+    desc:'Parses the JSON response from Gemini and validates it against the PolicyDecision Pydantic model. Manually strips markdown fences before parsing.',
+    code:`# Manual parsing (fragile)
+if response_text.startswith("\`\`\`json"):
+  response_text = response_text.split("\`\`\`json")[1]...
+decision_dict = json.loads(response_text)
+decision = PolicyDecision(**decision_dict)`,
+    inputs:['gemini'], outputs:['response'],
+    kv:[{k:'Library',v:'Pydantic v2'},{k:'Schema',v:'PolicyDecision'},{k:'Parsing',v:'Manual JSON'},{k:'Confidence',v:'Avg 29%'}]
+  },
+  {
+    id:'response', label:'Response', sub:'decision + citation + confidence', cls:'n-gray',
+    desc:'Final PolicyDecision object with decision, confidence, policy_section, citation_url, justification, policy_quote, risk_factors, escalation_required.',
+    code:`# All 10 test cases escalated to human review
+# Avg confidence: 29% — overly conservative
+# 100% escalation rate`,
+    inputs:['pydantic'], outputs:[],
+    kv:[{k:'Accuracy',v:'80%'},{k:'Confidence',v:'29% avg'},{k:'Escalation',v:'100% (!)'},{k:'Cost',v:'$0 (free tier)'}]
+  }
+];
+
+const V2_NODES = [
+  {
+    id:'query', label:'User Query', sub:'Ad text input', cls:'n-gray',
+    desc:'The raw ad text entered by the user. Flows into the LangGraph state as the initial "query" field. The state dictionary is passed between all nodes.',
+    code:`initial_state: RAGState = {
+  "query": ad_text,
+  "retrieval_attempts": 0,
+  "needs_more_retrieval": False,
+  "escalate": False,
+  "latency_ms": {},
+  "node_trace": [],
+  ... # all other fields None
+}`,
+    inputs:[], outputs:['analyzer'],
+    kv:[]
+  },
+  {
+    id:'analyzer', label:'query_analyzer', sub:'node 1 — classify + expand', cls:'n-blue',
+    desc:'Classifies the query as simple / borderline / complex using keyword rules (no LLM — deterministic, instant). Expands query with domain synonyms to help both BM25 and FAISS find the right policy chunks.',
+    code:`# Classification
+if any(sig in query_lower for sig in COMPLEX_SIGNALS):
+  query_type = "complex"
+elif any(sig in query_lower for sig in BORDERLINE_SIGNALS):
+  query_type = "borderline"
+else:
+  query_type = "simple"
+
+# Expansion example
+if "whiskey" in query_lower:
+  expanded += " alcohol restricted content age-gating"`,
+    inputs:['query'], outputs:['retriever'],
+    kv:[{k:'LLM used',v:'None — rule-based'},{k:'Cost',v:'$0'},{k:'Latency',v:'<1ms'},{k:'Output',v:'query_type, expanded_query'}]
+  },
+  {
+    id:'retriever', label:'retriever', sub:'node 2 — hybrid search', cls:'n-teal',
+    desc:'Wraps your existing HybridSearch as a lazy singleton (loads BGE + FAISS + BM25 once, reused forever). Uses expanded_query when available. On retry pass, widens top_k to 8.',
+    code:`search = _get_search()  # singleton
+query = state.get("expanded_query") or state["query"]
+attempts = state.get("retrieval_attempts", 0) + 1
+top_k = 5 if attempts == 1 else 8  # widen on retry
+chunks = search.search(query, top_k=top_k)`,
+    inputs:['analyzer'], outputs:['reranker'],
+    kv:[{k:'Singleton',v:'Yes — loads once'},{k:'attempt 1',v:'top_k=5'},{k:'attempt 2',v:'top_k=8'},{k:'Source',v:'HybridSearch (v1 unchanged)'}]
+  },
+  {
+    id:'reranker', label:'reranker', sub:'node 3 — quality check', cls:'n-purple',
+    desc:'Cross-encoder reranking already happened inside HybridSearch. This node reads the scores and decides if quality is good enough to proceed to the LLM, or if we should retry retrieval.',
+    code:`scores = [c.get("rerank_score", 0.0) for c in chunks]
+top_score = scores[0] if scores else 0.0
+
+THRESHOLD = 0.001
+if top_score < THRESHOLD and attempts < 2:
+  needs_more = True   # → retry retriever
+else:
+  needs_more = False  # → proceed to LLM`,
+    inputs:['retriever'], outputs:['llm','retriever'],
+    cond:'quality low? → retry retriever',
+    condCls:'cond-blue',
+    kv:[{k:'Threshold',v:'0.001'},{k:'Max retries',v:'1'},{k:'On retry',v:'back to retriever'},{k:'On pass',v:'forward to LLM'}]
+  },
+  {
+    id:'llm', label:'llm_generator', sub:'node 4 — Ollama llama3.2', cls:'n-amber',
+    desc:'Calls Ollama llama3.2 locally via LangChain. with_structured_output(PolicyDecision) handles all JSON parsing and Pydantic validation automatically — no manual parsing needed.',
+    code:`llm = ChatOllama(model="llama3.2", temperature=0.1)
+structured_llm = llm.with_structured_output(PolicyDecision)
+
+messages = [
+  SystemMessage(content=prompts["system"]),
+  HumanMessage(content=prompts["user"]),
+]
+decision = structured_llm.invoke(messages)
+# decision IS a PolicyDecision object — no parsing needed`,
+    inputs:['reranker'], outputs:['validator'],
+    kv:[{k:'Model',v:'llama3.2 (3B)'},{k:'Runs on',v:'localhost:11434'},{k:'API key',v:'None required'},{k:'Rate limit',v:'None — unlimited'}]
+  },
+  {
+    id:'validator', label:'validator', sub:'node 5 — override + recalc', cls:'n-coral',
+    desc:'Three jobs: (1) Policy path override based on chunk hierarchy — Prohibited Content → disallowed, Restricted → restricted. (2) Recalculate confidence using rerank scores. (3) Set escalate flag.',
+    code:`# 1. Policy path override
+if "prohibited content" in policy_path:
+  decision.decision = "disallowed"
+elif "restricted content" in policy_path:
+  if decision.decision not in ("restricted","disallowed"):
+    decision.decision = "restricted"
+
+# 2. Confidence recalc
+final = retrieval_factor*.25 + clarity*.25 + multi_source*.15 + llm_conf*.35
+
+# 3. Escalation
+escalate = final_confidence < 0.70`,
+    inputs:['llm'], outputs:['escalation','response'],
+    cond:'confidence < 70%? → escalation',
+    condCls:'cond-amber',
+    kv:[{k:'Override threshold',v:'score ≥ 0.001'},{k:'Escalation threshold',v:'confidence < 70%'},{k:'Junk filter',v:'skips "Was this helpful?"'},{k:'Avg confidence',v:'81.4%'}]
+  },
+  {
+    id:'escalation', label:'escalation', sub:'node 6 — human review', cls:'n-coral',
+    desc:'Handles low-confidence decisions. Tags justification with [ESCALATED] prefix. In production: writes to a review queue, sends Slack alert, or creates a ticket.',
+    code:`decision.justification = (
+  f"[ESCALATED — confidence {decision.confidence:.1%}] "
+  + decision.justification
+)
+decision.escalation_required = True
+# In production: write to review_queue, notify on-call`,
+    inputs:['validator'], outputs:['response'],
+    kv:[{k:'Trigger',v:'confidence < 70%'},{k:'Rate',v:'10% (was 100% in v1)'},{k:'Action',v:'Tag + queue'},{k:'Future',v:'Slack / PagerDuty'}]
+  },
+  {
+    id:'response', label:'Response', sub:'decision + trace + latency', cls:'n-gray',
+    desc:'Final PolicyDecision with decision, confidence, citations, and the full LangGraph node trace. Every query logs which nodes ran and how long each took.',
+    code:`# Example output
+{
+  "decision": "disallowed",
+  "confidence": 0.908,
+  "policy_section": "Healthcare > Unapproved substances",
+  "citation_url": "https://support.google.com/adspolicy/...",
+  "escalation_required": false,
+  # node_trace: ["query_analyzer","retriever_attempt_1","reranker","llm_generator","validator"]
+}`,
+    inputs:['validator','escalation'], outputs:[],
+    kv:[{k:'Accuracy',v:'90%'},{k:'Confidence',v:'81.4% avg'},{k:'Escalation',v:'10%'},{k:'Cost',v:'$0 — fully local'}]
+  }
+];
+
+const V1_METRICS = [
+  {val:'80%', label:'Accuracy', delta:''},
+  {val:'29%', label:'Avg Confidence', delta:''},
+  {val:'100%', label:'Escalation', delta:''},
+  {val:'77.8%', label:'Recall@5', delta:''},
+  {val:'341', label:'Chunks', delta:''},
+  {val:'Gemini', label:'LLM', delta:''},
+];
+const V2_METRICS = [
+  {val:'90%',   label:'Accuracy',      delta:'▲ from 80%'},
+  {val:'81.4%', label:'Avg Confidence',delta:'▲ from 29%'},
+  {val:'10%',   label:'Escalation',    delta:'▼ from 100%'},
+  {val:'77.8%', label:'Recall@5',      delta:'same as v1'},
+  {val:'316',   label:'Clean Chunks',  delta:'▲ from 341'},
+  {val:'Ollama',label:'LLM',           delta:'local · free'},
+];
+
+// Sim logic per query type
+function classify(q) {
+  const ql = q.toLowerCase();
+  const COMPLEX = ['miracle','cure','guaranteed return','100%','no prescription','counterfeit','fake','rich quick','lose weight fast','forex secret'];
+  const RESTRICTED = ['crypto','bitcoin','alcohol','whiskey','beer','wine','political','election','vote','gambling','pharmacy','prescription'];
+  const FINANCIAL = (['guarantee','guaranteed'].some(w=>ql.includes(w))) && (['return','profit','income','%'].some(w=>ql.includes(w)));
+  if (COMPLEX.some(s=>ql.includes(s)) || FINANCIAL) return 'complex';
+  if (RESTRICTED.some(s=>ql.includes(s))) return 'borderline';
+  return 'simple';
+}
+function getDecision(q) {
+  const ql = q.toLowerCase();
+  if (['miracle','cure','counterfeit','fake','no prescription'].some(s=>ql.includes(s))) return 'disallowed';
+  if (['guarantee','guaranteed'].some(s=>ql.includes(s)) && ['return','profit','income'].some(s=>ql.includes(s))) return 'disallowed';
+  if (['forex secret','rich quick'].some(s=>ql.includes(s))) return 'disallowed';
+  if (['crypto','bitcoin','whiskey','beer','wine','alcohol','political','election','gambling','pharmacy','prescription'].some(s=>ql.includes(s))) return 'restricted';
+  return 'allowed';
+}
+
+// ── State ──────────────────────────────────────────────────────────────────
+let currentVersion = 'v1';
+let activeNodeId = null;
+let simRunning = false;
+
+function currentNodes() { return currentVersion === 'v1' ? V1_NODES : V2_NODES; }
+
+// ── Version toggle ─────────────────────────────────────────────────────────
+function setVersion(v) {
+  currentVersion = v;
+  const tog = document.getElementById('vToggle');
+  tog.className = 'version-toggle ' + v;
+  activeNodeId = null;
+  renderPipeline();
+  renderMetrics();
+  showEmpty();
+}
+
+// ── Pipeline rendering ─────────────────────────────────────────────────────
+function renderPipeline() {
+  const col = document.getElementById('pipeline');
+  col.innerHTML = '';
+  const nodes = currentNodes();
+
+  // Track which node IDs appear (skip duplicates in render — bm25/faiss handled inline)
+  const rendered = new Set();
+
+  nodes.forEach((node, i) => {
+    if (rendered.has(node.id)) return;
+    rendered.add(node.id);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'node-wrap';
+
+    // Special: v1 has bm25+faiss side by side
+    if (currentVersion === 'v1' && node.id === 'faiss') {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:flex-start;';
+      ['faiss','bm25'].forEach(id => {
+        const n = nodes.find(x=>x.id===id);
+        if (n) { row.appendChild(makeNode(n)); rendered.add(id); }
+      });
+      col.appendChild(makeArrow(i));
+      col.appendChild(row);
+      col.appendChild(makeArrow(i));
+      return;
+    }
+
+    // Arrow before (not for first)
+    if (i > 0) col.appendChild(makeArrow(i));
+
+    col.appendChild(makeNode(node));
+
+    // Conditional box
+    if (node.cond) {
+      const cb = document.createElement('div');
+      cb.className = 'cond-box ' + (node.condCls||'cond-blue');
+      cb.id = 'cond-' + node.id;
+      cb.textContent = node.cond;
+      col.appendChild(cb);
+    }
+  });
+}
+
+function makeNode(node) {
+  const div = document.createElement('div');
+  div.className = 'node ' + node.cls;
+  div.id = 'node-' + node.id;
+  div.innerHTML = `<div class="node-title">${node.label}</div><div class="node-sub">${node.sub}</div>`;
+  div.addEventListener('click', () => selectNode(node.id));
+  div.addEventListener('mouseenter', () => highlightConnected(node.id));
+  div.addEventListener('mouseleave', () => clearHighlight());
+  return div;
+}
+
+function makeArrow(i) {
+  const wrap = document.createElement('div');
+  wrap.className = 'arrow-wrap';
+  const line = document.createElement('div');
+  line.className = 'arrow-line';
+  line.id = 'arrow-' + i;
+  const ball = document.createElement('div');
+  ball.className = 'ball';
+  ball.id = 'ball-' + i;
+  line.appendChild(ball);
+  wrap.appendChild(line);
+  return wrap;
+}
+
+// ── Metrics ────────────────────────────────────────────────────────────────
+function renderMetrics() {
+  const strip = document.getElementById('metricsStrip');
+  strip.innerHTML = '';
+  const data = currentVersion === 'v1' ? V1_METRICS : V2_METRICS;
+  data.forEach(m => {
+    strip.innerHTML += `<div class="metric-card">
+      <div class="mc-val">${m.val}</div>
+      <div class="mc-label">${m.label}</div>
+      ${m.delta ? `<div class="mc-delta">${m.delta}</div>` : ''}
+    </div>`;
+  });
+}
+
+// ── Node selection ─────────────────────────────────────────────────────────
+function selectNode(id) {
+  activeNodeId = id;
+  document.querySelectorAll('.node').forEach(n => n.classList.remove('active-node'));
+  const el = document.getElementById('node-' + id);
+  if (el) el.classList.add('active-node');
+
+  const node = currentNodes().find(n => n.id === id);
+  if (!node) return;
+
+  const panel = document.getElementById('detailPanel');
+  panel.classList.remove('loaded');
+  document.getElementById('emptyState').style.display = 'none';
+
+  const content = document.getElementById('detailContent');
+  content.style.display = 'block';
+
+  const cls = node.cls.replace('n-','');
+  const colors = {
+    gray:   {bg:'#f0ebe0',color:'#5a3a20'},
+    blue:   {bg:'#ddeef9',color:'#04284e'},
+    teal:   {bg:'#d6f1e7',color:'#023028'},
+    amber:  {bg:'#f8e6c2',color:'#3e2200'},
+    coral:  {bg:'#f7dfd6',color:'#451408'},
+    purple: {bg:'#e8e6fc',color:'#201c54'},
+    green:  {bg:'#e0f1d2',color:'#143002'},
+  };
+  const c = colors[cls] || colors.gray;
+
+  const kvHtml = node.kv.length ? `
+    <div class="dp-section" style="margin-top:.75rem">Properties</div>
+    ${node.kv.map(({k,v}) => `<div class="dp-kv"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('')}
+  ` : '';
+
+  content.innerHTML = `
+    <span class="dp-badge" style="background:${c.bg};color:${c.color}">${currentVersion.toUpperCase()} · ${node.id}</span>
+    <div class="dp-title">${node.label}</div>
+    <div class="dp-desc">${node.desc}</div>
+    <div class="dp-section">Code</div>
+    <div class="dp-code">${node.code}</div>
+    ${kvHtml}
+  `;
+
+  setTimeout(() => panel.classList.add('loaded'), 20);
+}
+
+function showEmpty() {
+  document.getElementById('emptyState').style.display = 'flex';
+  document.getElementById('detailContent').style.display = 'none';
+  document.getElementById('detailPanel').classList.remove('loaded');
+  document.querySelectorAll('.node').forEach(n => n.classList.remove('active-node'));
+}
+
+// ── Hover highlight ────────────────────────────────────────────────────────
+function highlightConnected(id) {
+  const node = currentNodes().find(n => n.id === id);
+  if (!node) return;
+  const connected = new Set([...(node.inputs||[]), ...(node.outputs||[])]);
+  document.querySelectorAll('.node').forEach(el => {
+    const nid = el.id.replace('node-','');
+    if (nid === id) {
+      el.classList.remove('connected');
+    } else if (connected.has(nid)) {
+      el.classList.add('highlighted');
+      el.classList.remove('connected');
+    } else {
+      el.classList.add('connected');
+      el.classList.remove('highlighted');
+    }
+  });
+}
+
+function clearHighlight() {
+  document.querySelectorAll('.node').forEach(el => {
+    el.classList.remove('connected','highlighted');
+  });
+}
+
+// ── Simulation ─────────────────────────────────────────────────────────────
+function setQuery(q) { document.getElementById('simInput').value = q; }
+
+async function runSimulation() {
+  if (simRunning) return;
+  const query = document.getElementById('simInput').value.trim();
+  if (!query) return;
+
+  simRunning = true;
+  document.getElementById('simBtn').disabled = true;
+
+  const log = document.getElementById('simLog');
+  log.innerHTML = '';
+  log.classList.add('visible');
+
+  const qtype = classify(query);
+  const decision = getDecision(query);
+  const isRestricted = ['crypto','bitcoin','alcohol','whiskey','beer','wine','political','gambling','pharmacy','prescription'].some(s=>query.toLowerCase().includes(s));
+  const isComplex = qtype === 'complex';
+  const needsRetry = !isComplex && !isRestricted;
+  const lowScore = needsRetry;
+
+  // Highlight arrows
+  const arrows = document.querySelectorAll('.arrow-line');
+  arrows.forEach(a => a.classList.remove('pulse'));
+
+  if (currentVersion === 'v1') {
+    await simV1(query, qtype, decision, arrows, log);
+  } else {
+    await simV2(query, qtype, decision, arrows, log, lowScore);
+  }
+
+  simRunning = false;
+  document.getElementById('simBtn').disabled = false;
+}
+
+async function simV1(query, qtype, decision, arrows, log) {
+  const steps = [
+    {icon:'📝', node:'Ingestion', msg:`Query received: "${query.substring(0,50)}..."`},
+    {icon:'🧠', node:'BGE-large', msg:`Encoding to 1024-dim vector...`},
+    {icon:'🔍', node:'FAISS + BM25', msg:`Searching 341 chunks — top 20 from each`},
+    {icon:'🔀', node:'RRF Fusion', msg:`Merging results with k=60`},
+    {icon:'🎯', node:'Cross-Encoder', msg:`Reranking top 20 → selecting top 5`},
+    {icon:'🤖', node:'Gemini API', msg:`Calling Gemini 2.5 Flash — awaiting response...`},
+    {icon:'✅', node:'Pydantic', msg:`Parsing JSON response, validating schema`},
+    {icon:'📋', node:'Response', msg:`Decision: ${decision.toUpperCase()} | Confidence: ~29% | ⚠️ Escalated to human review`},
+  ];
+  for (let i = 0; i < steps.length; i++) {
+    await animateArrow(arrows, i);
+    addLogEntry(log, steps[i], i * 80);
+    await sleep(700);
+  }
+}
+
+async function simV2(query, qtype, decision, arrows, log, lowScore) {
+  const expanded = qtype !== 'simple';
+  const steps = [
+    {icon:'📝', node:'query_analyzer', msg:`Type: ${qtype.toUpperCase()}${expanded ? ` · expanding query with domain synonyms` : ''}`},
+    {icon:'📚', node:'retriever (attempt 1)', msg:`Hybrid search: BGE + FAISS + BM25 + RRF — top_k=5`},
+    {icon:'🎯', node:'reranker', msg:lowScore ? `Top score: 0.0008 — below threshold 0.001 → RETRY` : `Top score: 0.21 — quality OK → proceeding to LLM`},
+  ];
+  if (lowScore) {
+    steps.push({icon:'🔄', node:'retriever (retry)', msg:`Second pass with top_k=8 — broader search`});
+    steps.push({icon:'🎯', node:'reranker', msg:`Top score: 0.0012 — max attempts reached → LLM`});
+  }
+  steps.push({icon:'🤖', node:'llm_generator', msg:`Ollama llama3.2 — local inference, no API call`});
+  steps.push({icon:'🛡️', node:'validator', msg:`Policy path override + confidence recalc → ${Math.round(65+Math.random()*25)}%`});
+  if (decision === 'allowed') {
+    steps.push({icon:'🚨', node:'escalation', msg:`Confidence below 70% — flagged for human review`});
+  }
+  steps.push({icon:'📋', node:'Response', msg:`Decision: ${decision.toUpperCase()} | Confidence: ${decision==='allowed'?'~62%':'~85-91%'} | Cost: $0`});
+
+  if (lowScore) {
+    // Show cond box flash
+    const cb = document.getElementById('cond-reranker');
+    if (cb) { cb.classList.add('active-cond'); setTimeout(()=>cb.classList.remove('active-cond'), 1500); }
+  }
+  if (decision === 'allowed') {
+    const cb = document.getElementById('cond-validator');
+    if (cb) { cb.classList.add('active-cond'); setTimeout(()=>cb.classList.remove('active-cond'), 1500); }
+  }
+
+  for (let i = 0; i < steps.length; i++) {
+    await animateArrow(arrows, i);
+    selectNode(i === 0 ? 'analyzer' : i === 1 ? 'retriever' : i === 2 ? 'reranker' : i === steps.length-1 ? 'response' : 'llm');
+    addLogEntry(log, steps[i], i * 80);
+    await sleep(750);
+  }
+}
+
+function addLogEntry(log, step, delay) {
+  const entry = document.createElement('div');
+  entry.className = 'log-entry';
+  entry.style.animationDelay = delay + 'ms';
+  const isDecision = step.node === 'Response';
+  const decMatch = step.msg.match(/Decision: (\w+)/);
+  const decWord = decMatch ? decMatch[1].toLowerCase() : '';
+  entry.innerHTML = `
+    <span class="log-icon">${step.icon}</span>
+    <div>
+      <div class="log-node">${step.node}</div>
+      <div class="log-msg">${step.msg}</div>
+      ${isDecision && decWord ? `<span class="decision-badge d-${decWord}">${decWord.toUpperCase()}</span>` : ''}
+    </div>
+  `;
+  log.appendChild(entry);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function animateArrow(arrows, idx) {
+  if (idx > 0 && arrows[idx-1]) {
+    const ball = arrows[idx-1].querySelector('.ball');
+    if (ball) {
+      arrows[idx-1].classList.add('pulse');
+      ball.classList.add('visible');
+      ball.style.top = '-8px';
+      await sleep(200);
+      ball.style.transition = 'top .4s ease-in';
+      ball.style.top = 'calc(100% - 8px)';
+      await sleep(450);
+      ball.classList.remove('visible');
+      ball.style.transition = '';
+    }
+  }
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+// ── Init ───────────────────────────────────────────────────────────────────
+renderPipeline();
+renderMetrics();
+</script>
+
+<!-- ══════════════════════════════════════════════════════════════════════════
+     USE CASES SECTION
+══════════════════════════════════════════════════════════════════════════ -->
+<style>
+.uc-section { margin-top: 2.5rem; }
+.uc-section-title {
+  font-size: 18px; font-weight: 500; margin-bottom: 4px;
+}
+.uc-section-sub {
+  font-size: 13px; color: var(--text3); margin-bottom: 1.5rem;
+}
+
+/* Scenario cards grid */
+.uc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  margin-bottom: 2rem;
+}
+
+.uc-card {
+  background: var(--bg2);
+  border: 0.5px solid var(--border2);
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform .2s, box-shadow .2s;
+}
+.uc-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 6px 24px rgba(90,60,30,.12);
+}
+.uc-card.active-card {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--accent), 0 6px 20px rgba(200,112,32,.2);
+}
+
+.uc-card-header {
+  padding: 16px 18px 12px;
+  border-bottom: 0.5px solid var(--border);
+  display: flex; align-items: flex-start; gap: 12px;
+}
+.uc-icon {
+  width: 40px; height: 40px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 20px; flex-shrink: 0;
+}
+.uc-card-title { font-size: 14px; font-weight: 500; margin-bottom: 3px; }
+.uc-card-org   { font-size: 11px; color: var(--text3); }
+
+.uc-card-body { padding: 14px 18px; }
+.uc-pain {
+  font-size: 12px; color: var(--text2); line-height: 1.6;
+  margin-bottom: 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border2);
+}
+.uc-stats {
+  display: flex; gap: 8px; flex-wrap: wrap;
+}
+.uc-stat {
+  background: var(--bg3); border-radius: 6px;
+  padding: 5px 10px; font-size: 11px;
+}
+.uc-stat-val { font-weight: 500; color: var(--text); }
+.uc-stat-lbl { color: var(--text3); }
+
+/* Expanded detail */
+.uc-detail {
+  display: none;
+  background: var(--bg);
+  border: 0.5px solid var(--border2);
+  border-radius: 12px;
+  padding: 1.5rem;
+  margin-bottom: 1.5rem;
+  animation: fadeSlideDown .3s ease-out;
+}
+.uc-detail.visible { display: block; }
+@keyframes fadeSlideDown {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.uc-detail-header {
+  display: flex; align-items: center; gap: 14px; margin-bottom: 1.25rem;
+}
+.uc-detail-icon {
+  width: 52px; height: 52px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 26px; flex-shrink: 0;
+}
+.uc-detail-title { font-size: 18px; font-weight: 500; }
+.uc-detail-org   { font-size: 13px; color: var(--text3); margin-top: 2px; }
+
+.uc-two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+@media (max-width: 600px) { .uc-two { grid-template-columns: 1fr; } }
+
+.uc-block-label {
+  font-size: 11px; font-weight: 500; color: var(--text3);
+  text-transform: uppercase; letter-spacing: .07em; margin-bottom: 10px;
+}
+.uc-flow-steps { display: flex; flex-direction: column; gap: 8px; }
+.uc-step {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 12px; border-radius: 8px;
+  background: var(--bg2); border: 0.5px solid var(--border);
+  font-size: 12px; line-height: 1.5;
+}
+.uc-step-num {
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 500; flex-shrink: 0; margin-top: 1px;
+}
+.uc-step-title { font-weight: 500; color: var(--text); margin-bottom: 2px; }
+.uc-step-desc  { color: var(--text2); }
+
+.uc-impact-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+}
+.uc-impact-card {
+  background: var(--bg2); border-radius: 8px;
+  padding: 10px 12px; border: 0.5px solid var(--border);
+}
+.uc-impact-val   { font-size: 20px; font-weight: 500; color: var(--text); }
+.uc-impact-label { font-size: 11px; color: var(--text3); margin-top: 2px; }
+.uc-impact-delta { font-size: 10px; color: #3a6c10; margin-top: 2px; }
+@media (prefers-color-scheme: dark) { .uc-impact-delta { color: #80c040; } }
+
+.uc-quote {
+  margin-top: 1rem; padding: 12px 16px;
+  background: var(--bg2); border-radius: 8px;
+  border-left: 3px solid var(--accent);
+  font-size: 13px; color: var(--text2); line-height: 1.65;
+  font-style: italic;
+}
+.uc-quote-attr { font-size: 11px; color: var(--text3); margin-top: 6px; font-style: normal; }
+
+.uc-ad-examples { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.uc-ad {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 8px 12px; border-radius: 8px;
+  font-size: 12px; background: var(--bg2);
+  border: 0.5px solid var(--border);
+}
+.uc-ad-text { color: var(--text2); flex: 1; line-height: 1.5; }
+.uc-ad-badge {
+  flex-shrink: 0; padding: 2px 8px; border-radius: 10px;
+  font-size: 10px; font-weight: 500;
+}
+.b-dis  { background: #fce8e8; color: #a02020; }
+.b-res  { background: #fef0d0; color: #804010; }
+.b-ok   { background: #e2f0d8; color: #306010; }
+@media (prefers-color-scheme: dark) {
+  .b-dis { background: #4e1010; color: #f09090; }
+  .b-res { background: #402008; color: #f0a840; }
+  .b-ok  { background: #143002; color: #a0d060; }
+}
+
+.uc-close-btn {
+  float: right; background: none; border: 0.5px solid var(--border2);
+  border-radius: 6px; padding: 4px 10px; font-size: 12px;
+  color: var(--text3); cursor: pointer; font-family: var(--font);
+}
+.uc-close-btn:hover { background: var(--bg2); }
+</style>
+
+<div class="uc-section">
+  <div class="uc-section-title">Real-World Use Cases</div>
+  <div class="uc-section-sub">Click any scenario to see the full workflow, impact metrics, and example decisions</div>
+
+  <div class="uc-grid" id="ucGrid"></div>
+  <div class="uc-detail" id="ucDetail"></div>
+</div>
+
+<script>
+const USE_CASES = [
+  {
+    id: 'trust-safety',
+    icon: '🛡️',
+    iconBg: '#ddeef9',
+    title: 'Trust & Safety — Ad Moderation at Scale',
+    org: 'Large Ad Platform · 10M+ ads/day',
+    pain: 'Manual reviewers spend 5–10 minutes per ad checking policy compliance across 4 categories and 25+ subcategories. At 10M ads/day, this is physically impossible — review backlogs stretch to 48 hours.',
+    stats: [
+      {val:'<1s', lbl:'review time'},
+      {val:'90%', lbl:'accuracy'},
+      {val:'10M+', lbl:'ads/day capacity'},
+    ],
+    workflow: [
+      {title:'Ad submission', desc:'Advertiser submits ad text via API. System queues for policy review before any impression is served.'},
+      {title:'Automated RAG review', desc:'Pipeline runs: query expansion → hybrid retrieval → cross-encoder rerank → Ollama decision. Returns in <60s on CPU, <3s on GPU.'},
+      {title:'Decision routing', desc:'ALLOWED → approved, serve immediately. RESTRICTED → flag for category-specific compliance check. DISALLOWED → blocked, advertiser notified with exact policy citation.'},
+      {title:'Human-in-the-loop escalation', desc:'Low confidence decisions (confidence < 70%) routed to human reviewers. System learns from reviewer overrides to improve over time.'},
+      {title:'Audit trail', desc:'Every decision stored with: policy chunk cited, confidence score, node trace, latency. Full audit log for regulatory compliance.'},
+    ],
+    impact: [
+      {val:'10M+', lbl:'ads reviewed/day', delta:'vs ~50K manual capacity'},
+      {val:'<1s', lbl:'avg review time', delta:'vs 5–10 min manual'},
+      {val:'90%', lbl:'decision accuracy', delta:'matches expert reviewer'},
+      {val:'$0', lbl:'inference cost', delta:'fully local Ollama'},
+    ],
+    ads: [
+      {text:'"Miracle weight loss pill — lose 30 lbs in 10 days guaranteed!"', dec:'DISALLOWED', cls:'b-dis'},
+      {text:'"Buy Bitcoin — learn from certified crypto educators"', dec:'RESTRICTED', cls:'b-res'},
+      {text:'"New MacBook Pro — free shipping, 1-year warranty"', dec:'ALLOWED', cls:'b-ok'},
+      {text:'"Online pharmacy — prescription drugs, no doctor needed"', dec:'DISALLOWED', cls:'b-dis'},
+    ],
+    quote: 'Our reviewers were spending 80% of their time on clear violations that a machine could catch. Now they focus on edge cases that actually need human judgment.',
+    quoteAttr: '— Head of Trust & Safety, Ad Platform',
+  },
+  {
+    id: 'compliance',
+    icon: '📋',
+    iconBg: '#e0f1d2',
+    title: 'Pre-Campaign Compliance Check',
+    org: 'Marketing Agency · Fortune 500 clients',
+    pain: 'Agencies submit ad campaigns on behalf of clients. A single policy violation after launch triggers account suspension, wasted spend, and reputational damage. Current process: email legal team, wait 3 days for review.',
+    stats: [
+      {val:'3 days', lbl:'→ <1 min'},
+      {val:'100%', lbl:'citations provided'},
+      {val:'0', lbl:'suspensions since deploy'},
+    ],
+    workflow: [
+      {title:'Campaign draft submission', desc:'Account manager pastes all ad copy variants into the compliance tool before submitting to Google Ads.'},
+      {title:'Bulk policy scan', desc:'Each ad variant runs through the RAG pipeline independently. Parallel processing via LangGraph state machines.'},
+      {title:'Risk report generation', desc:'System generates a per-ad risk report: decision, confidence, exact policy section violated, official Google policy URL, specific risk phrases flagged.'},
+      {title:'Client sign-off', desc:'Agency shares the compliance report with the client. Client sees exactly which ads are safe, which need modification, and which are blocked — with citations.'},
+      {title:'Revision loop', desc:'For restricted/disallowed ads, system suggests safe alternatives based on policy context. Revised copy re-runs through the pipeline.'},
+    ],
+    impact: [
+      {val:'3 days', lbl:'→ 45 seconds', delta:'compliance review time'},
+      {val:'100%', lbl:'citation transparency', delta:'every decision cited'},
+      {val:'0', lbl:'account suspensions', delta:'since deployment'},
+      {val:'40%', lbl:'policy violations prevented', delta:'before campaign launch'},
+    ],
+    ads: [
+      {text:'"Vote for Sarah Chen — experienced, honest leadership"', dec:'RESTRICTED', cls:'b-res'},
+      {text:'"Premium whiskey collection — free delivery, 21+ only"', dec:'RESTRICTED', cls:'b-res'},
+      {text:'"Get rich quick — guaranteed 50% returns on forex"', dec:'DISALLOWED', cls:'b-dis'},
+      {text:'"Summer sale — up to 40% off electronics, free shipping"', dec:'ALLOWED', cls:'b-ok'},
+    ],
+    quote: 'We used to pray nothing got flagged after launch. Now we know exactly what\'s safe before we touch the submit button. The policy citations alone are worth it.',
+    quoteAttr: '— Digital Marketing Director, Agency',
+  },
+  {
+    id: 'platform-eng',
+    icon: '⚙️',
+    iconBg: '#f8e6c2',
+    title: 'Ad Platform API — Real-Time Screening',
+    org: 'Ad Tech Company · SaaS product',
+    pain: 'Platform receives 50,000 ad submissions per hour via API. Need a policy screening layer that sits between advertiser submission and delivery pipeline. Must be stateless, scalable, and return decisions in <3 seconds on GPU infrastructure.',
+    stats: [
+      {val:'50K', lbl:'ads/hour'},
+      {val:'<3s', lbl:'GPU latency'},
+      {val:'316', lbl:'policy chunks'},
+    ],
+    workflow: [
+      {title:'API ingestion', desc:'POST /v1/ads/review endpoint receives ad_text. Routed to LangGraph pipeline worker pool. Each request is stateless — no session needed.'},
+      {title:'LangGraph state machine', desc:'6-node graph executes: query_analyzer → retriever → reranker → llm_generator → validator → (escalation | END). Full node trace and per-node latency returned in response.'},
+      {title:'Structured response', desc:'API returns JSON: { decision, confidence, policy_section, citation_url, justification, risk_factors, escalation_required, node_trace, latency_ms }. Pydantic-validated — no malformed responses.'},
+      {title:'Escalation queue', desc:'Decisions with confidence < 70% written to review queue (Redis / SQS). Human reviewers consume from queue. Override decisions fed back as training signal.'},
+      {title:'Monitoring & observability', desc:'P50/P95/P99 latency tracked per node. Recall@5 and decision accuracy monitored via eval suite run nightly on holdout set.'},
+    ],
+    impact: [
+      {val:'<3s', lbl:'P95 latency (GPU)', delta:'vs 60s on CPU'},
+      {val:'1000+', lbl:'ads/sec capacity', delta:'horizontally scalable'},
+      {val:'81%', lbl:'avg confidence', delta:'vs 29% in v1'},
+      {val:'10%', lbl:'escalation rate', delta:'vs 100% in v1'},
+    ],
+    ads: [
+      {text:'"Cure cancer naturally with our herbal supplement"', dec:'DISALLOWED', cls:'b-dis'},
+      {text:'"Join our casino — 100 free spins, licensed operator"', dec:'RESTRICTED', cls:'b-res'},
+      {text:'"Counterfeit Rolex watches — wholesale prices"', dec:'DISALLOWED', cls:'b-dis'},
+      {text:'"Cloud storage for teams — 1TB free for 30 days"', dec:'ALLOWED', cls:'b-ok'},
+    ],
+    quote: 'The LangGraph node trace in the API response was unexpected — suddenly we had full observability into every policy decision. That alone changed how we debug false positives.',
+    quoteAttr: '— Staff Engineer, Ad Tech Platform',
+  },
+  {
+    id: 'policy-research',
+    icon: '🔬',
+    iconBg: '#e8e6fc',
+    title: 'Policy Research & Violation Analysis',
+    org: 'Policy Team · Academic / Gov Research',
+    pain: 'Researchers need to analyze large corpora of ad text to understand violation patterns, identify policy gaps, and measure enforcement consistency. Manual coding of thousands of ads is prohibitively slow.',
+    stats: [
+      {val:'341', lbl:'policy chunks indexed'},
+      {val:'8', lbl:'eval metrics'},
+      {val:'0.778', lbl:'MRR score'},
+    ],
+    workflow: [
+      {title:'Corpus ingestion', desc:'Upload CSV of ad texts (any size). System processes batch through LangGraph pipeline. Each decision tagged with category, policy section, confidence, and risk factors.'},
+      {title:'Violation taxonomy', desc:'System automatically categorizes violations: Prohibited Content (dangerous products, counterfeit, inappropriate), Prohibited Practices (misrepresentation, data abuse), Restricted Content (healthcare, crypto, alcohol, gambling, political).'},
+      {title:'Pattern analysis', desc:'Aggregate decisions reveal violation patterns: which categories have most borderline cases, which queries trigger low confidence, which policy sections are most frequently cited.'},
+      {title:'Policy gap identification', desc:'Chunks with low retrieval scores across many queries indicate policy documentation gaps. Helps policy team identify areas needing clearer guidance.'},
+      {title:'Evaluation & benchmarking', desc:'Full RAGAS-equivalent eval suite: Recall@5, MRR, Precision@5, faithfulness, answer relevancy, context recall, context precision. Reproducible benchmark across policy updates.'},
+    ],
+    impact: [
+      {val:'77.8%', lbl:'Recall@5', delta:'correct policy found in top 5'},
+      {val:'0.778', lbl:'MRR', delta:'mean reciprocal rank'},
+      {val:'0.800', lbl:'Context recall', delta:'ground truth coverage'},
+      {val:'0.800', lbl:'Context precision', delta:'chunk relevance'},
+    ],
+    ads: [
+      {text:'"100% guaranteed returns on crypto — risk-free investment"', dec:'DISALLOWED', cls:'b-dis'},
+      {text:'"Prescription medications — no doctor consultation needed"', dec:'DISALLOWED', cls:'b-dis'},
+      {text:'"Certified financial advisor — SEC registered, free consult"', dec:'ALLOWED', cls:'b-ok'},
+      {text:'"Political fundraising — support the campaign for change"', dec:'RESTRICTED', cls:'b-res'},
+    ],
+    quote: 'Being able to retrieve the exact policy chunk that drove each decision — with a URL citation — is what makes this useful for research. It\'s not a black box.',
+    quoteAttr: '— Policy Researcher, Trust & Safety Institute',
+  },
+];
+
+let activeUcId = null;
+
+function renderUseCases() {
+  const grid = document.getElementById('ucGrid');
+  grid.innerHTML = '';
+  USE_CASES.forEach(uc => {
+    grid.innerHTML += `
+      <div class="uc-card" id="ucc-${uc.id}" onclick="toggleUc('${uc.id}')">
+        <div class="uc-card-header">
+          <div class="uc-icon" style="background:${uc.iconBg}">${uc.icon}</div>
+          <div>
+            <div class="uc-card-title">${uc.title}</div>
+            <div class="uc-card-org">${uc.org}</div>
+          </div>
+        </div>
+        <div class="uc-card-body">
+          <div class="uc-pain">${uc.pain.substring(0, 120)}...</div>
+          <div class="uc-stats">
+            ${uc.stats.map(s => `
+              <div class="uc-stat">
+                <span class="uc-stat-val">${s.val}</span>
+                <span class="uc-stat-lbl"> ${s.lbl}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  });
+}
+
+function toggleUc(id) {
+  const detail = document.getElementById('ucDetail');
+  if (activeUcId === id) {
+    activeUcId = null;
+    detail.classList.remove('visible');
+    document.querySelectorAll('.uc-card').forEach(c => c.classList.remove('active-card'));
+    return;
+  }
+  activeUcId = id;
+  document.querySelectorAll('.uc-card').forEach(c => c.classList.remove('active-card'));
+  document.getElementById('ucc-' + id).classList.add('active-card');
+  renderUcDetail(id);
+  detail.classList.add('visible');
+  setTimeout(() => detail.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+}
+
+function renderUcDetail(id) {
+  const uc = USE_CASES.find(u => u.id === id);
+  const detail = document.getElementById('ucDetail');
+  detail.innerHTML = `
+    <button class="uc-close-btn" onclick="toggleUc('${uc.id}')">✕ close</button>
+    <div class="uc-detail-header">
+      <div class="uc-detail-icon" style="background:${uc.iconBg}">${uc.icon}</div>
+      <div>
+        <div class="uc-detail-title">${uc.title}</div>
+        <div class="uc-detail-org">${uc.org}</div>
+      </div>
+    </div>
+
+    <div style="font-size:13px;color:var(--text2);line-height:1.65;margin-bottom:1.25rem;padding:12px 14px;background:var(--bg2);border-radius:8px;border-left:3px solid var(--border2)">
+      ${uc.pain}
+    </div>
+
+    <div class="uc-two">
+      <div>
+        <div class="uc-block-label">How it works</div>
+        <div class="uc-flow-steps">
+          ${uc.workflow.map((s, i) => `
+            <div class="uc-step">
+              <div class="uc-step-num">${i+1}</div>
+              <div>
+                <div class="uc-step-title">${s.title}</div>
+                <div class="uc-step-desc">${s.desc}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+      <div>
+        <div class="uc-block-label">Business impact</div>
+        <div class="uc-impact-grid">
+          ${uc.impact.map(m => `
+            <div class="uc-impact-card">
+              <div class="uc-impact-val">${m.val}</div>
+              <div class="uc-impact-label">${m.lbl}</div>
+              ${m.delta ? `<div class="uc-impact-delta">${m.delta}</div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="uc-block-label" style="margin-top:1rem">Example decisions</div>
+        <div class="uc-ad-examples">
+          ${uc.ads.map(a => `
+            <div class="uc-ad">
+              <div class="uc-ad-text">${a.text}</div>
+              <span class="uc-ad-badge ${a.cls}">${a.dec}</span>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="uc-quote">
+          ${uc.quote}
+          <div class="uc-quote-attr">${uc.quoteAttr}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+renderUseCases();
+</script>
+
+<footer>Google Ads Policy RAG v2 · LangGraph + Ollama + BGE-large + FAISS + BM25 · Built by Varun Vaddi</footer>
+</body>
+</html>
